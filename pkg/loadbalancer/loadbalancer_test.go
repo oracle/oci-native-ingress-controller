@@ -113,6 +113,34 @@ func TestLoadBalancerClient_EnsureRoutingPolicy(t *testing.T) {
 	Expect(err.Error()).Should(Equal("listener listener not found"))
 }
 
+func TestValidateRoutingBackendsWithRefresh_UsesFreshLoadBalancerState(t *testing.T) {
+	RegisterTestingT(t)
+	backendSetName := "new-backend-set"
+	freshResponse := util.SampleLoadBalancerResponse()
+	freshResponse.LoadBalancer.BackendSets[backendSetName] = ociloadbalancer.BackendSet{}
+	mockClient := &refreshingLoadBalancerClient{response: freshResponse}
+	loadBalancerClient := &LoadBalancerClient{
+		LbClient: mockClient,
+		Mu:       sync.Mutex{},
+		Cache:    map[string]*LbCacheObj{},
+	}
+
+	staleLoadBalancer := &ociloadbalancer.LoadBalancer{
+		Id:          common.String("id"),
+		BackendSets: map[string]ociloadbalancer.BackendSet{},
+	}
+	rules := []ociloadbalancer.RoutingRule{{
+		Actions: []ociloadbalancer.Action{ociloadbalancer.ForwardToBackendSet{BackendSetName: common.String(backendSetName)}},
+	}}
+
+	lb, etag, err := loadBalancerClient.validateRoutingBackendsWithRefresh(context.TODO(), "id", "route", staleLoadBalancer, "stale-etag", rules)
+
+	Expect(err).NotTo(HaveOccurred())
+	Expect(mockClient.getLoadBalancerCalls).To(Equal(1))
+	Expect(lb.BackendSets).To(HaveKey(backendSetName))
+	Expect(etag).To(Equal("testTag"))
+}
+
 func TestLoadBalancerClient_CreateListener(t *testing.T) {
 	RegisterTestingT(t)
 	loadBalancerClient := setupLBClient()
@@ -1236,6 +1264,17 @@ type captureLoadBalancerClient struct {
 	MockLoadBalancerClient
 	createBackendSetRequest *ociloadbalancer.CreateBackendSetRequest
 	updateListenerRequest   *ociloadbalancer.UpdateListenerRequest
+}
+
+type refreshingLoadBalancerClient struct {
+	MockLoadBalancerClient
+	response             ociloadbalancer.GetLoadBalancerResponse
+	getLoadBalancerCalls int
+}
+
+func (m *refreshingLoadBalancerClient) GetLoadBalancer(ctx context.Context, request ociloadbalancer.GetLoadBalancerRequest) (ociloadbalancer.GetLoadBalancerResponse, error) {
+	m.getLoadBalancerCalls++
+	return m.response, nil
 }
 
 func (m *captureLoadBalancerClient) CreateBackendSet(ctx context.Context, request ociloadbalancer.CreateBackendSetRequest) (ociloadbalancer.CreateBackendSetResponse, error) {
