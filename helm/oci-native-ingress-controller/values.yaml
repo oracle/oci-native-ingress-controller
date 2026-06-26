@@ -139,3 +139,6 @@ emitEvents: false
 # This cleanup is done periodically by NIC
 # If less than or equal to 0, certificate resource cleanup is disabled
 certDeletionGracePeriodInDays: 0
+
+# Optional worker count per controller workqueue. Set only with an image that supports --num-workers.
+numWorkers: null
