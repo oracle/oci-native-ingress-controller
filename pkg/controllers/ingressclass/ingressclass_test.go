@@ -24,6 +24,7 @@ import (
 	WAF "github.com/oracle/oci-native-ingress-controller/pkg/waf"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/informers"
 	networkinginformers "k8s.io/client-go/informers/networking/v1"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
@@ -83,9 +84,9 @@ func TestIngressClassAdd(t *testing.T) {
 	defer cancel()
 	ingressClassList := util.GetIngressClassList()
 	c := inits(ctx, ingressClassList)
-	queueSize := c.queue.Len()
+	drainIngressClassQueue(c)
 	c.ingressClassAdd(&ingressClassList.Items[0])
-	Expect(c.queue.Len()).Should(Equal(queueSize + 1))
+	Expect(c.queue.Len()).Should(Equal(1))
 }
 
 func TestIngressUpdate(t *testing.T) {
@@ -94,9 +95,9 @@ func TestIngressUpdate(t *testing.T) {
 	defer cancel()
 	ingressClassList := util.GetIngressClassList()
 	c := inits(ctx, ingressClassList)
-	queueSize := c.queue.Len()
+	drainIngressClassQueue(c)
 	c.ingressClassUpdate(&ingressClassList.Items[0], &ingressClassList.Items[0])
-	Expect(c.queue.Len()).Should(Equal(queueSize + 1))
+	Expect(c.queue.Len()).Should(Equal(1))
 }
 func TestIngressClassDelete(t *testing.T) {
 	RegisterTestingT(t)
@@ -104,9 +105,20 @@ func TestIngressClassDelete(t *testing.T) {
 	defer cancel()
 	ingressClassList := util.GetIngressClassList()
 	c := inits(ctx, ingressClassList)
-	queueSize := c.queue.Len()
+	drainIngressClassQueue(c)
 	c.ingressClassDelete(&ingressClassList.Items[0])
-	Expect(c.queue.Len()).Should(Equal(queueSize + 1))
+	Expect(c.queue.Len()).Should(Equal(1))
+}
+
+func drainIngressClassQueue(c *Controller) {
+	for c.queue.Len() > 0 {
+		item, shutdown := c.queue.Get()
+		if shutdown {
+			return
+		}
+		c.queue.Forget(item)
+		c.queue.Done(item)
+	}
 }
 
 func TestDeleteIngressClass(t *testing.T) {
@@ -636,10 +648,18 @@ func initsWithCustomClients(ctx context.Context, ingressClassList *networkingv1.
 }
 
 func setUp(ctx context.Context, ingressClassList *networkingv1.IngressClassList) (networkinginformers.IngressClassInformer, coreinformers.ServiceAccountInformer, *fakeclientset.Clientset) {
-	fakeClient := fakeclientset.NewSimpleClientset()
-
-	util.UpdateFakeClientCall(fakeClient, "list", "ingressclasses", ingressClassList)
-	util.UpdateFakeClientCall(fakeClient, "patch", "ingressclasses", &ingressClassList.Items[0])
+	objects := make([]runtime.Object, 0, len(ingressClassList.Items))
+	hasDeleteFinalizerTestClass := false
+	for i := range ingressClassList.Items {
+		if ingressClassList.Items[i].Name == "name" {
+			hasDeleteFinalizerTestClass = true
+		}
+		objects = append(objects, ingressClassList.Items[i].DeepCopy())
+	}
+	if !hasDeleteFinalizerTestClass {
+		objects = append(objects, (&networkingv1.IngressClass{ObjectMeta: metav1.ObjectMeta{Name: "name"}}).DeepCopy())
+	}
+	fakeClient := fakeclientset.NewSimpleClientset(objects...)
 
 	informerFactory := informers.NewSharedInformerFactory(fakeClient, 0)
 	ingressClassInformer := informerFactory.Networking().V1().IngressClasses()
